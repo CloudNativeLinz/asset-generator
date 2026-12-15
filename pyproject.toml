@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=84.2.1", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["flit_core>=3.12,<5"]
+build-backend = "flit_core.buildapi"
 
 [project]
 name = "imagegen"
@@ -38,14 +38,8 @@ animations = [
 [project.scripts]
 imagegen = "imagegen.cli:app"
 
-[tool.setuptools]
-package-dir = {"" = "src"}
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-"imagegen.web" = ["templates/*.html"]
+[tool.flit.sdist]
+include = ["tests/test_*.py"]
 
 [tool.black]
 line-length = 100

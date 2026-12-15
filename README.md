@@ -6,11 +6,13 @@ Template-driven event asset generation using Python, Pillow, and YAML. The proje
 
 ## Quick Start
 
-The repository supports VS Code Dev Containers and GitHub Codespaces. Opening it in the container installs the development dependencies automatically. For a local checkout with Python 3.11 or newer:
+The repository supports VS Code Dev Containers and GitHub Codespaces. Opening it in the container installs the development dependencies automatically. For a local checkout with Python 3.11 or newer, use `make install` for the runtime only or install the development tools as well:
 
 ```bash
 make install-dev
 ```
+
+Both targets install the project in editable mode without writing build metadata into `src/`, so source edits take effect immediately on mounted workspaces.
 
 Use Make targets for normal development and generation workflows. Run `make help` to see all targets and their common overrides.
 

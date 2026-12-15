@@ -30,6 +30,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: 'pip'
 
+      - name: Check runtime install without writing to src
+        if: matrix.python-version == '3.12'
+        run: |
+          chmod a-w src
+          trap 'chmod u+w src' EXIT
+          make install
+          imagegen --help
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
