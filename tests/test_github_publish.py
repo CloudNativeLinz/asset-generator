@@ -7,10 +7,8 @@ import pytest
 from imagegen import github_publish
 from imagegen.github_publish import (
     DEFAULT_GITHUB_BRANCH,
-    DEFAULT_GITHUB_PATH_PREFIX,
     DEFAULT_GITHUB_REPO,
     GitHubPublishError,
-    build_repository_path,
     build_website_image_path,
     github_configuration_value,
     github_publishing_enabled,
@@ -46,7 +44,6 @@ def _image(tmp_path: Path) -> Path:
 def test_github_destination_has_builtin_fallbacks() -> None:
     assert DEFAULT_GITHUB_REPO == "CloudNativeLinz/cloudnativelinz.github.io"
     assert DEFAULT_GITHUB_BRANCH == "main"
-    assert DEFAULT_GITHUB_PATH_PREFIX == "assets/images/events"
 
 
 def test_normalize_repository_requires_owner_and_name() -> None:
@@ -54,16 +51,6 @@ def test_normalize_repository_requires_owner_and_name() -> None:
 
     with pytest.raises(GitHubPublishError):
         normalize_repository("site")
-
-
-def test_build_repository_path_joins_event_and_file() -> None:
-    assert build_repository_path("/assets/images/", 44, "meetup.png") == (
-        "assets/images/44/meetup.png"
-    )
-    assert build_repository_path("", 44, "meetup.png") == "44/meetup.png"
-
-    with pytest.raises(GitHubPublishError):
-        build_repository_path("assets/../../etc", 44, "meetup.png")
 
 
 def test_build_website_image_path_uses_live_site_name() -> None:

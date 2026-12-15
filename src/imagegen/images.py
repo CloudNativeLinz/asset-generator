@@ -15,10 +15,6 @@ MAX_REDIRECTS = 3
 REMOTE_TIMEOUT_SECONDS = 15
 
 
-class ImageFetchError(RuntimeError):
-    pass
-
-
 def _cache_path(url: str, cache_dir: Path) -> Path:
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
     suffix = Path(urlparse(url).path).suffix or ".img"

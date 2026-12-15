@@ -15,7 +15,6 @@ from .text import (
     fit_text,
     line_height,
     load_font,
-    resolve_font_path,
     wrap_text,
 )
 
@@ -97,7 +96,6 @@ def _draw_text_element(
             f"Element {element.id} requires a font in template.defaults.font or element.font"
         )
 
-    font_path = resolve_font_path(font_path, text)
     font_size = element.size or default_size
     color = element.color or default_color
 

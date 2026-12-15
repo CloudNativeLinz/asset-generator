@@ -13,7 +13,7 @@ from imagegen.renderer import (
     _render_template_string,
     render_event,
 )
-from imagegen.text import load_font, resolve_font_path
+from imagegen.text import load_font
 
 
 def test_render_polygon_image_uses_template_coordinates(tmp_path: Path) -> None:
@@ -225,12 +225,6 @@ def test_bundled_font_inventory_has_license_notices() -> None:
     } == set(licenses)
     for notice in set(licenses.values()):
         assert "Permission" in (fonts_dir / notice).read_text(encoding="utf-8")
-
-
-def test_emoji_title_preserves_selected_font() -> None:
-    font_path = resolve_font_path("assets/fonts/Inter-Bold.ttf", "🚀 Cloud Native Linz")
-
-    assert font_path == "assets/fonts/Inter-Bold.ttf"
 
 
 def test_render_save_the_date_template(monkeypatch) -> None:
