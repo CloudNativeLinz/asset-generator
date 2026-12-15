@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import socket
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+
+MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_SOURCE_IMAGE_PIXELS = 50_000_000
+MAX_REDIRECTS = 3
+REMOTE_TIMEOUT_SECONDS = 15
 
 
 class ImageFetchError(RuntimeError):
@@ -27,6 +34,79 @@ def resolve_source_path(source: str) -> Path:
     return Path(source)
 
 
+def _is_public_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+def _is_public_host(host: str, port: int) -> bool:
+    try:
+        records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    addresses = {record[4][0] for record in records}
+    return bool(addresses) and all(_is_public_address(address) for address in addresses)
+
+
+def _read_limited(response: requests.Response) -> bytes | None:
+    declared = response.headers.get("Content-Length", "")
+    if declared.isdigit() and int(declared) > MAX_REMOTE_IMAGE_BYTES:
+        return None
+
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        body.extend(chunk)
+        if len(body) > MAX_REMOTE_IMAGE_BYTES:
+            return None
+    return bytes(body)
+
+
+def _fetch_remote_image(url: str) -> bytes | None:
+    """Download an image from a public host, validating every redirect hop."""
+    for _ in range(MAX_REDIRECTS + 1):
+        try:
+            parsed = urlparse(url)
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            return None
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        if not _is_public_host(parsed.hostname, port):
+            return None
+
+        try:
+            with requests.get(
+                url, timeout=REMOTE_TIMEOUT_SECONDS, stream=True, allow_redirects=False
+            ) as response:
+                if response.is_redirect:
+                    location = response.headers.get("Location")
+                    if not location:
+                        return None
+                    url = urljoin(url, location)
+                    continue
+                if response.status_code != 200:
+                    return None
+                return _read_limited(response)
+        except requests.RequestException:
+            return None
+    return None
+
+
+def _open_rgba(path: Path) -> Image.Image | None:
+    try:
+        with Image.open(path) as image:
+            if image.width * image.height > MAX_SOURCE_IMAGE_PIXELS:
+                return None
+            return image.convert("RGBA")
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        return None
+
+
 def load_source_image(source: str, cache_dir: Path) -> Image.Image | None:
     source = (source or "").strip()
     if not source:
@@ -37,25 +117,16 @@ def load_source_image(source: str, cache_dir: Path) -> Image.Image | None:
     if source.startswith(("http://", "https://")):
         cache_file = _cache_path(source, cache_dir)
         if not cache_file.exists():
-            try:
-                response = requests.get(source, timeout=15)
-            except requests.RequestException:
+            content = _fetch_remote_image(source)
+            if content is None:
                 return None
-            if response.status_code != 200:
-                return None
-            cache_file.write_bytes(response.content)
-        try:
-            return Image.open(cache_file).convert("RGBA")
-        except (OSError, UnidentifiedImageError):
-            return None
+            cache_file.write_bytes(content)
+        return _open_rgba(cache_file)
 
     local_path = resolve_source_path(source)
     if not local_path.exists() or local_path.is_dir():
         return None
-    try:
-        return Image.open(local_path).convert("RGBA")
-    except (OSError, UnidentifiedImageError):
-        return None
+    return _open_rgba(local_path)
 
 
 def fit_image(image: Image.Image, width: int, height: int, mode: str) -> Image.Image:

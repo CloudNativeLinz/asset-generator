@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment
+from jinja2.sandbox import SandboxedEnvironment
 from PIL import Image, ImageDraw
 
 from .config import Event, ImageElement, RectangleElement, Template, TextElement
@@ -17,6 +18,8 @@ from .text import (
     resolve_font_path,
     wrap_text,
 )
+
+MAX_RENDER_WIDTH = 4096
 
 
 def _slug(value: Any) -> str:
@@ -50,7 +53,9 @@ def _default_filter(value: Any, fallback: Any = "") -> Any:
 
 
 def _jinja_env() -> Environment:
-    env = Environment(autoescape=False)
+    # Template values are expressions over event data only; the sandbox blocks attribute
+    # access to interpreter internals so a crafted template cannot reach Python globals.
+    env = SandboxedEnvironment(autoescape=False)
     env.filters["slug"] = _slug
     env.filters["date"] = _date_filter
     env.filters["default"] = _default_filter
@@ -179,6 +184,9 @@ def render_event(
     cache_dir: str = ".cache/images",
     extra_context: dict[str, Any] | None = None,
 ) -> Image.Image:
+    if width is not None and width > MAX_RENDER_WIDTH:
+        raise ValueError(f"width must not exceed {MAX_RENDER_WIDTH} pixels")
+
     if template.background is not None:
         with Image.open(template.background) as source:
             background = source.convert("RGBA")

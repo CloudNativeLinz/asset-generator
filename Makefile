@@ -144,10 +144,13 @@ run:
 
 web: run
 
+# Deploy with internal ingress and expose the app only after the Easy Auth policy is applied, so a
+# failed policy update leaves it unreachable from the internet.
 azure-deploy:
 	@command -v az >/dev/null 2>&1 || { echo "Azure CLI is required: https://aka.ms/installazureclideb"; exit 1; }
-	az containerapp up --name $(AZURE_APP) --resource-group $(AZURE_RESOURCE_GROUP) --location $(AZURE_LOCATION) --source . --ingress external --target-port 8000 --min-replicas 1 --max-replicas 1
+	az containerapp up --name $(AZURE_APP) --resource-group $(AZURE_RESOURCE_GROUP) --location $(AZURE_LOCATION) --source . --ingress internal --target-port 8000 --min-replicas 1 --max-replicas 1
 	$(MAKE) azure-auth
+	az containerapp ingress enable --name $(AZURE_APP) --resource-group $(AZURE_RESOURCE_GROUP) --type external --target-port 8000
 
 azure-auth:
 	@command -v az >/dev/null 2>&1 || { echo "Azure CLI is required: https://aka.ms/installazureclideb"; exit 1; }

@@ -1,12 +1,18 @@
 from pathlib import Path
 
 import pytest
+from jinja2.sandbox import SecurityError
 from PIL import Image
 
 from imagegen.config import Event, Template, TextElement
 from imagegen.loader import find_event, load_events, load_template
 from imagegen.promotions import promotion_context
-from imagegen.renderer import render_event
+from imagegen.renderer import (
+    MAX_RENDER_WIDTH,
+    _jinja_env,
+    _render_template_string,
+    render_event,
+)
 from imagegen.text import load_font, resolve_font_path
 
 
@@ -378,3 +384,21 @@ def test_render_two_speaker_diamond_template(monkeypatch) -> None:
     assert rendered.getpixel((650, 350))[:3] == (102, 0, 0)
     assert rendered.getpixel((930, 350))[:3] == (0, 0, 102)
     assert rendered.getpixel((870, 350))[:3] != (102, 0, 0)
+
+
+def test_template_expressions_run_in_a_sandbox() -> None:
+    env = _jinja_env()
+
+    assert _render_template_string("{{ title | upper }}", {"title": "ok"}, env) == "OK"
+    for expression in ("{{ ''.__class__.__mro__ }}", "{{ cycler.__init__.__globals__ }}"):
+        with pytest.raises(SecurityError):
+            _render_template_string(expression, {}, env)
+
+
+def test_render_event_rejects_widths_above_the_limit() -> None:
+    template = Template.model_validate(
+        {"name": "tiny", "size": {"width": 10, "height": 10}, "elements": []}
+    )
+
+    with pytest.raises(ValueError, match="width must not exceed"):
+        render_event(template, Event(id=1), width=MAX_RENDER_WIDTH + 1)

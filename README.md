@@ -356,8 +356,10 @@ make azure-deploy \
 and app, then prints the URL. The target also applies the checked-in Easy Auth policy. Run the same
 target after code or data changes to deploy a new revision. The policy targets the existing Entra
 registration described below; a new deployment needs its own registration, callback URL, and secret
-configured before it can use this policy. Initial ingress creation is public until the auth policy
-has been successfully applied, so do not treat a failed deployment as protected.
+configured before it can use this policy. The target deploys with internal ingress, applies the
+policy, and only then switches ingress to external, so a failed policy update leaves the app
+unreachable from the internet. Re-running it on an existing app briefly returns that app to
+internal ingress while the new revision is deployed.
 
 The `CI/CD` GitHub Actions workflow runs linting, a package build, and tests for pull requests and
 pushes to `main`. After those checks pass on `main`, it authenticates to Azure with GitHub OIDC,

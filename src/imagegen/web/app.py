@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Callable
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Literal, ParamSpec, TypeVar
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query
@@ -15,8 +18,9 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from ..animate import ANIMATION_PRESETS
 from ..bundle import generate_event_bundle
-from ..config import CTAVariants
+from ..config import CTAVariants, Event, SocialContentBundle
 from ..github_publish import (
     GitHubPublishError,
     build_website_image_path,
@@ -40,14 +44,21 @@ from ..promotions import (
     generate_promotions,
     render_promotion,
 )
-from ..renderer import render_event
+from ..renderer import MAX_RENDER_WIDTH, render_event
 from ..slides import generate_slide_deck
 from ..social import generate_social_bundle
 
+P = ParamSpec("P")
+T = TypeVar("T")
+
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+ARTIFACTS_ROOT = Path("artifacts")
+TEMPLATES_ROOT = Path("assets/templates")
+TEMPLATE_SUFFIXES = {".yaml", ".yml"}
+TEMPLATE_ERROR = "template must be the configured template or a YAML file in assets/templates"
+MAX_CONCURRENT_RENDERS = 2
 WEBSITE_IMAGE_REPO = (
-    github_configuration_value("WEBSITE_IMAGE_REPO")
-    or "CloudNativeLinz/cloudnativelinz.github.io"
+    github_configuration_value("WEBSITE_IMAGE_REPO") or "CloudNativeLinz/cloudnativelinz.github.io"
 )
 WEBSITE_IMAGE_BRANCH = github_configuration_value("WEBSITE_IMAGE_BRANCH") or "main"
 WEBSITE_IMAGE_PATH_PREFIX = (
@@ -59,12 +70,12 @@ class BundleRequest(BaseModel):
     id: int
     template: str | None = None
     speaker_template: str = "assets/templates/speaker.yaml"
-    width: int | None = None
+    width: int | None = Field(default=None, ge=1, le=MAX_RENDER_WIDTH)
     format: str | None = None
     out: str = "artifacts"
     include_social: bool = True
     include_slides: bool = True
-    animation_presets: list[str] = Field(default_factory=list)
+    animation_presets: list[str] = Field(default_factory=list, max_length=len(ANIMATION_PRESETS))
     promotion_formats: list[PromotionFormat] | None = None
     promotion_variant: PromotionVariant = "auto"
 
@@ -79,7 +90,7 @@ class PromotionsRequest(BaseModel):
 
 class SlidesRequest(BaseModel):
     id: int
-    width: int | None = None
+    width: int | None = Field(default=None, ge=1, le=MAX_RENDER_WIDTH)
     out: str = "artifacts"
 
 
@@ -100,7 +111,7 @@ class GoogleSlidesRequest(BaseModel):
 
 class SaveSocialRequest(BaseModel):
     id: int
-    social: dict
+    social: SocialContentBundle
     out: str = "artifacts"
 
 
@@ -113,7 +124,7 @@ class StudioSettings(BaseModel):
     cta_register: str = "Reserve your spot today."
     cta_attend: str = "Join us at the meetup and bring your questions."
     cta_recap: str = "Follow for recap highlights after the event."
-    width: int | None = Field(default=None, ge=320)
+    width: int | None = Field(default=None, ge=320, le=MAX_RENDER_WIDTH)
     image_format: Literal["jpg", "png"] = "jpg"
     google_slides_template: str = DEFAULT_GOOGLE_SLIDES_TEMPLATE
     github_repo: str = WEBSITE_IMAGE_REPO
@@ -181,6 +192,35 @@ def _read_json_file(path: Path) -> dict | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return None
+
+
+def _resolve_output_dir(out: str) -> str:
+    """Confine a client-supplied output directory to the artifacts tree."""
+    try:
+        relative = Path(out).resolve().relative_to(ARTIFACTS_ROOT.resolve())
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail="out must be a directory inside artifacts"
+        ) from exc
+    return (ARTIFACTS_ROOT / relative).as_posix()
+
+
+def _resolve_template(requested: str, configured: str) -> str:
+    """Allow only the operator-configured template or YAML files bundled under assets/templates."""
+    candidate = requested.strip()
+    try:
+        resolved = Path(candidate).resolve()
+        configured_path = Path(configured).resolve()
+        templates_root = TEMPLATES_ROOT.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=TEMPLATE_ERROR) from exc
+
+    is_bundled = resolved.suffix.lower() in TEMPLATE_SUFFIXES and templates_root in resolved.parents
+    if resolved != configured_path and not is_bundled:
+        raise HTTPException(status_code=400, detail=TEMPLATE_ERROR)
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="template not found")
+    return candidate
 
 
 def _resolve_event_image(artifacts_dir: Path, event_id: int, name: str) -> Path:
@@ -310,17 +350,29 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    artifacts_dir = Path("artifacts")
+    artifacts_dir = ARTIFACTS_ROOT
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     settings_file = artifacts_dir / "studio-settings.json"
     app.mount("/artifacts", StaticFiles(directory=str(artifacts_dir)), name="artifacts")
 
     templates_dir = Path(__file__).parent / "templates"
     templates = Jinja2Templates(directory=str(templates_dir))
+    render_slots = asyncio.Semaphore(MAX_CONCURRENT_RENDERS)
+
+    async def run_render_job(func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        """Run CPU/memory-heavy work off the event loop with bounded concurrency."""
+        async with render_slots:
+            return await run_in_threadpool(func, *args, **kwargs)
+
+    async def lookup_event(event_id: int) -> Event:
+        return await run_in_threadpool(lambda: find_event(load_events(events_file), event_id))
+
+    async def current_settings() -> StudioSettings:
+        return await run_in_threadpool(_load_settings, settings_file)
 
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
-        events = load_events(events_file)
+        events = await run_in_threadpool(load_events, events_file)
         selected = initial_event_id or (events[0].id if events else None)
         return templates.TemplateResponse(
             request=request,
@@ -343,7 +395,7 @@ def create_app(
 
     @app.get("/api/settings")
     async def get_settings_api() -> JSONResponse:
-        settings = _load_settings(settings_file)
+        settings = await current_settings()
         return JSONResponse(
             {
                 "settings": settings.model_dump(),
@@ -353,7 +405,7 @@ def create_app(
 
     @app.post("/api/settings")
     async def save_settings_api(payload: StudioSettings) -> JSONResponse:
-        _save_settings(settings_file, payload)
+        await run_in_threadpool(_save_settings, settings_file, payload)
         return JSONResponse(
             {
                 "saved": True,
@@ -364,63 +416,66 @@ def create_app(
 
     @app.get("/api/events")
     async def list_events_api() -> JSONResponse:
-        events = load_events(events_file)
+        events = await run_in_threadpool(load_events, events_file)
         return JSONResponse({"events": [_event_summary(event) for event in events]})
 
     @app.get("/api/events/{event_id}")
     async def event_details_api(event_id: int) -> JSONResponse:
-        events = load_events(events_file)
-        event = find_event(events, event_id)
+        event = await lookup_event(event_id)
         return JSONResponse(event.model_dump())
 
     @app.get("/api/bundle/{event_id}")
     async def bundle_snapshot_api(
         event_id: int, out: str = Query(default="artifacts")
     ) -> JSONResponse:
-        return JSONResponse(
-            _bundle_snapshot(event_id, out_dir=out, settings=_load_settings(settings_file))
-        )
+        out_dir = _resolve_output_dir(out)
+        settings = await current_settings()
+        snapshot = await run_in_threadpool(_bundle_snapshot, event_id, out_dir, settings)
+        return JSONResponse(snapshot)
 
     @app.get("/render")
     async def render(
         id: int = Query(..., description="Event ID"),
         template: str = Query(default=template_path),
-        width: int | None = Query(default=None),
+        width: int | None = Query(default=None, ge=1, le=MAX_RENDER_WIDTH),
         format: str = Query(default="png"),
     ) -> StreamingResponse:
         fmt = format.lower()
         if fmt not in {"png", "jpg"}:
             raise HTTPException(status_code=400, detail="format must be png or jpg")
 
-        events = load_events(events_file)
-        event = find_event(events, id)
-        template_obj = load_template(template)
-        rendered = render_event(template_obj, event, width=width, output_format=fmt)
+        template_file = _resolve_template(template, template_path)
+        event = await lookup_event(id)
 
-        from io import BytesIO
+        def render_image() -> BytesIO:
+            template_obj = load_template(template_file)
+            rendered = render_event(template_obj, event, width=width, output_format=fmt)
+            buffer = BytesIO()
+            rendered.save(buffer, format="JPEG" if fmt == "jpg" else "PNG", quality=95)
+            buffer.seek(0)
+            return buffer
 
-        buffer = BytesIO()
-        pil_format = "JPEG" if fmt == "jpg" else "PNG"
-        rendered.save(buffer, format=pil_format, quality=95)
-        buffer.seek(0)
+        buffer = await run_render_job(render_image)
         media = "image/png" if fmt == "png" else "image/jpeg"
         return StreamingResponse(buffer, media_type=media)
 
     @app.post("/api/generate-bundle")
     async def generate_bundle_api(payload: BundleRequest) -> JSONResponse:
-        settings = _load_settings(settings_file)
+        settings = await current_settings()
         fmt = (payload.format or settings.image_format).lower()
         if fmt not in {"png", "jpg"}:
             raise HTTPException(status_code=400, detail="format must be png or jpg")
 
-        events = load_events(events_file)
-        event = find_event(events, payload.id)
-        bundle = await run_in_threadpool(
+        out_dir = _resolve_output_dir(payload.out)
+        meetup_template = _resolve_template(payload.template or template_path, template_path)
+        speaker_template = _resolve_template(payload.speaker_template, template_path)
+        event = await lookup_event(payload.id)
+        bundle = await run_render_job(
             generate_event_bundle,
             event,
-            meetup_template_path=payload.template or template_path,
-            speaker_template_path=payload.speaker_template,
-            output_dir=payload.out,
+            meetup_template_path=meetup_template,
+            speaker_template_path=speaker_template,
+            output_dir=out_dir,
             width=payload.width if payload.width is not None else settings.width,
             output_format=fmt,
             include_social=payload.include_social,
@@ -431,7 +486,9 @@ def create_app(
             promotion_variant=payload.promotion_variant,
         )
         response = bundle.model_dump(by_alias=True)
-        response["snapshot"] = _bundle_snapshot(event.id, out_dir=payload.out, settings=settings)
+        response["snapshot"] = await run_in_threadpool(
+            _bundle_snapshot, event.id, out_dir, settings
+        )
         return JSONResponse(response)
 
     @app.get("/render-promotion")
@@ -440,8 +497,6 @@ def create_app(
         preset: PromotionFormat = "meetup-website",
         variant: PromotionVariant = "auto",
     ) -> StreamingResponse:
-        from io import BytesIO
-
         def render_preview() -> BytesIO:
             event = find_event(load_events(events_file), id)
             image = render_promotion(event, preset, variant)
@@ -451,14 +506,15 @@ def create_app(
             return buffer
 
         try:
-            buffer = await run_in_threadpool(render_preview)
+            buffer = await run_render_job(render_preview)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return StreamingResponse(buffer, media_type="image/png")
 
     @app.post("/api/generate-promotions")
     async def generate_promotions_api(payload: PromotionsRequest) -> JSONResponse:
-        settings = _load_settings(settings_file)
+        settings = await current_settings()
+        out_dir = _resolve_output_dir(payload.out)
 
         def generate() -> list:
             event = find_event(load_events(events_file), payload.id)
@@ -466,56 +522,59 @@ def create_app(
                 event,
                 presets=payload.presets,
                 variant=payload.variant,
-                output_dir=payload.out,
+                output_dir=out_dir,
                 output_format=payload.format or settings.image_format,
             )
 
         try:
-            images = await run_in_threadpool(generate)
+            images = await run_render_job(generate)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse(
             {
                 "images": [image.model_dump() for image in images],
-                "snapshot": _bundle_snapshot(payload.id, out_dir=payload.out, settings=settings),
+                "snapshot": await run_in_threadpool(
+                    _bundle_snapshot, payload.id, out_dir, settings
+                ),
             }
         )
 
     @app.post("/api/generate-slides")
     async def generate_slides_api(payload: SlidesRequest) -> JSONResponse:
-        settings = _load_settings(settings_file)
-        events = load_events(events_file)
-        event = find_event(events, payload.id)
-        deck = generate_slide_deck(
+        settings = await current_settings()
+        out_dir = _resolve_output_dir(payload.out)
+        event = await lookup_event(payload.id)
+        deck = await run_render_job(
+            generate_slide_deck,
             event,
-            output_dir=payload.out,
+            output_dir=out_dir,
             width=payload.width if payload.width is not None else settings.width,
         )
         return JSONResponse(
             {
                 "event_id": event.id,
                 "slides": deck.model_dump(),
-                "snapshot": _bundle_snapshot(event.id, out_dir=payload.out, settings=settings),
+                "snapshot": await run_in_threadpool(_bundle_snapshot, event.id, out_dir, settings),
             }
         )
 
     @app.post("/api/generate-google-slides")
     async def generate_google_slides_api(payload: GoogleSlidesRequest) -> JSONResponse:
-        settings = _load_settings(settings_file)
+        settings = await current_settings()
         if not settings.google_slides_template.strip():
             raise HTTPException(
                 status_code=400,
                 detail="Configure a Google Slides template URL or ID in Studio Settings",
             )
 
-        events = load_events(events_file)
-        event = find_event(events, payload.id)
+        out_dir = _resolve_output_dir(payload.out)
+        event = await lookup_event(payload.id)
         try:
             deck = await run_in_threadpool(
                 generate_google_slides,
                 event,
                 template=settings.google_slides_template,
-                output_dir=payload.out,
+                output_dir=out_dir,
                 folder_id=google_configuration_value("GOOGLE_DRIVE_FOLDER_ID") or None,
             )
         except GoogleSlidesError as exc:
@@ -525,16 +584,17 @@ def create_app(
             {
                 "event_id": event.id,
                 "google_slides": deck.model_dump(),
-                "snapshot": _bundle_snapshot(event.id, out_dir=payload.out, settings=settings),
+                "snapshot": await run_in_threadpool(_bundle_snapshot, event.id, out_dir, settings),
             }
         )
 
     @app.post("/api/generate-social")
     async def generate_social_api(payload: SocialRequest) -> JSONResponse:
-        events = load_events(events_file)
-        event = find_event(events, payload.id)
-        settings = _load_settings(settings_file)
-        social = generate_social_bundle(event, cta_defaults=_settings_cta_defaults(settings))
+        event = await lookup_event(payload.id)
+        settings = await current_settings()
+        social = await run_in_threadpool(
+            generate_social_bundle, event, cta_defaults=_settings_cta_defaults(settings)
+        )
         return JSONResponse(
             {
                 "event_id": event.id,
@@ -544,19 +604,21 @@ def create_app(
 
     @app.post("/api/generate-images")
     async def generate_images_api(payload: BundleRequest) -> JSONResponse:
-        settings = _load_settings(settings_file)
+        settings = await current_settings()
         fmt = (payload.format or settings.image_format).lower()
         if fmt not in {"png", "jpg"}:
             raise HTTPException(status_code=400, detail="format must be png or jpg")
 
-        events = load_events(events_file)
-        event = find_event(events, payload.id)
-        bundle = await run_in_threadpool(
+        out_dir = _resolve_output_dir(payload.out)
+        meetup_template = _resolve_template(payload.template or template_path, template_path)
+        speaker_template = _resolve_template(payload.speaker_template, template_path)
+        event = await lookup_event(payload.id)
+        bundle = await run_render_job(
             generate_event_bundle,
             event,
-            meetup_template_path=payload.template or template_path,
-            speaker_template_path=payload.speaker_template,
-            output_dir=payload.out,
+            meetup_template_path=meetup_template,
+            speaker_template_path=speaker_template,
+            output_dir=out_dir,
             width=payload.width if payload.width is not None else settings.width,
             output_format=fmt,
             include_social=False,
@@ -568,34 +630,42 @@ def create_app(
             {
                 "event_id": event.id,
                 "images": bundle.images.model_dump(),
-                "snapshot": _bundle_snapshot(event.id, out_dir=payload.out, settings=settings),
+                "snapshot": await run_in_threadpool(_bundle_snapshot, event.id, out_dir, settings),
             }
         )
 
     @app.post("/api/save-social")
     async def save_social_api(payload: SaveSocialRequest) -> JSONResponse:
-        event_dir = Path(payload.out) / str(payload.id)
-        event_dir.mkdir(parents=True, exist_ok=True)
-        destination = event_dir / "social-edited.json"
-        destination.write_text(
-            json.dumps(payload.social, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        out_dir = _resolve_output_dir(payload.out)
+        settings = await current_settings()
+
+        def save() -> Path:
+            event_dir = Path(out_dir) / str(payload.id)
+            event_dir.mkdir(parents=True, exist_ok=True)
+            destination = event_dir / "social-edited.json"
+            destination.write_text(
+                json.dumps(payload.social.model_dump(by_alias=True), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return destination
+
+        destination = await run_in_threadpool(save)
         return JSONResponse(
             {
                 "saved": True,
                 "path": destination.as_posix(),
-                "snapshot": _bundle_snapshot(
-                    payload.id,
-                    out_dir=payload.out,
-                    settings=_load_settings(settings_file),
+                "snapshot": await run_in_threadpool(
+                    _bundle_snapshot, payload.id, out_dir, settings
                 ),
             }
         )
 
     @app.post("/api/publish-image")
     async def publish_image_api(payload: PublishImageRequest) -> JSONResponse:
-        settings = _load_settings(settings_file)
-        source = _resolve_event_image(artifacts_dir, payload.id, payload.name)
+        settings = await current_settings()
+        source = await run_in_threadpool(
+            _resolve_event_image, artifacts_dir, payload.id, payload.name
+        )
 
         try:
             result = await run_in_threadpool(
@@ -616,10 +686,11 @@ def create_app(
 
     @app.post("/api/regenerate-social")
     async def regenerate_social_api(payload: RegenerateRequest) -> JSONResponse:
-        events = load_events(events_file)
-        event = find_event(events, payload.id)
-        settings = _load_settings(settings_file)
-        social = generate_social_bundle(event, cta_defaults=_settings_cta_defaults(settings))
+        event = await lookup_event(payload.id)
+        settings = await current_settings()
+        social = await run_in_threadpool(
+            generate_social_bundle, event, cta_defaults=_settings_cta_defaults(settings)
+        )
 
         kind = payload.kind.strip().lower()
         if kind == "meetup":
