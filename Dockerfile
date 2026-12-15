@@ -1,3 +1,4 @@
+# Keep this version inside the python-version matrix in .github/workflows/ci.yml.
 FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

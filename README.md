@@ -14,6 +14,8 @@ make install-dev
 
 Use Make targets for normal development and generation workflows. Run `make help` to see all targets and their common overrides.
 
+Python 3.11 is the minimum supported version, and CI runs lint, build, and tests on 3.11 through 3.14. The dev container uses 3.12 and the container image uses 3.14, so keep both inside the CI matrix when changing them.
+
 ## Generate Assets
 
 List available events:
