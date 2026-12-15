@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date as EventDate
 from os import getenv
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
@@ -115,15 +115,6 @@ class Template(BaseModel):
         if self.background is None and self.size is None:
             raise ValueError("Templates without a background image require an explicit size")
         return self
-
-
-class RenderRequest(BaseModel):
-    template_path: str
-    output_dir: str = "artifacts"
-    events_file: str = "_data/events.yml"
-    event_id: int | None = None
-    width: int | None = None
-    output_format: Literal["jpg", "png"] = "jpg"
 
 
 class AzureOpenAISettings(BaseModel):
@@ -243,6 +234,3 @@ class GeneratedBundle(BaseModel):
     social: SocialContentBundle | None = None
     slides: SlideDeck | None = None
     animations: list[AnimationBundle] = Field(default_factory=list)
-
-
-ContextDict = dict[str, Any]

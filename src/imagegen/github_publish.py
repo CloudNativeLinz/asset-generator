@@ -47,9 +47,6 @@ DEFAULT_GITHUB_REPO = (
     github_configuration_value("DEFAULT_GITHUB_REPO") or "CloudNativeLinz/cloudnativelinz.github.io"
 )
 DEFAULT_GITHUB_BRANCH = github_configuration_value("DEFAULT_GITHUB_BRANCH") or "main"
-DEFAULT_GITHUB_PATH_PREFIX = (
-    github_configuration_value("DEFAULT_GITHUB_PATH_PREFIX") or "assets/images/events"
-)
 
 
 def resolve_github_token(token: str | None = None) -> str:
@@ -77,14 +74,6 @@ def normalize_repository(repository: str) -> str:
     if not owner or not name or "/" in name:
         raise GitHubPublishError("Repository must use the owner/name format")
     return f"{owner}/{name}"
-
-
-def build_repository_path(prefix: str, event_id: int, file_name: str) -> str:
-    parts = [part for part in prefix.strip().strip("/").split("/") if part]
-    if any(part == ".." for part in parts):
-        raise GitHubPublishError("Repository path prefix must not contain '..'")
-    parts.extend([str(event_id), file_name])
-    return "/".join(parts)
 
 
 def build_website_image_path(prefix: str, event_id: int) -> str:

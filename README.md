@@ -6,13 +6,17 @@ Template-driven event asset generation using Python, Pillow, and YAML. The proje
 
 ## Quick Start
 
-The repository supports VS Code Dev Containers and GitHub Codespaces. Opening it in the container installs the development dependencies automatically. For a local checkout with Python 3.11 or newer:
+The repository supports VS Code Dev Containers and GitHub Codespaces. Opening it in the container installs the development dependencies automatically. For a local checkout with Python 3.11 or newer, use `make install` for the runtime only or install the development tools as well:
 
 ```bash
 make install-dev
 ```
 
+Both targets install the project in editable mode without writing build metadata into `src/`, so source edits take effect immediately on mounted workspaces.
+
 Use Make targets for normal development and generation workflows. Run `make help` to see all targets and their common overrides.
+
+Python 3.11 is the minimum supported version, and CI runs lint, build, and tests on 3.11 through 3.14. The dev container uses 3.12 and the container image uses 3.14, so keep both inside the CI matrix when changing them.
 
 ## Generate Assets
 
@@ -356,8 +360,10 @@ make azure-deploy \
 and app, then prints the URL. The target also applies the checked-in Easy Auth policy. Run the same
 target after code or data changes to deploy a new revision. The policy targets the existing Entra
 registration described below; a new deployment needs its own registration, callback URL, and secret
-configured before it can use this policy. Initial ingress creation is public until the auth policy
-has been successfully applied, so do not treat a failed deployment as protected.
+configured before it can use this policy. The target deploys with internal ingress, applies the
+policy, and only then switches ingress to external, so a failed policy update leaves the app
+unreachable from the internet. Re-running it on an existing app briefly returns that app to
+internal ingress while the new revision is deployed.
 
 The `CI/CD` GitHub Actions workflow runs linting, a package build, and tests for pull requests and
 pushes to `main`. After those checks pass on `main`, it authenticates to Azure with GitHub OIDC,

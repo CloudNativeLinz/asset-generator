@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from pathlib import Path
 
 import requests
@@ -14,12 +13,6 @@ _EMOJI_RANGES = (
 
 def _contains_emoji(value: str) -> bool:
     return any(any(start <= ord(ch) <= end for start, end in _EMOJI_RANGES) for ch in value)
-
-
-def resolve_font_path(font_path: str, text: str) -> str:
-    if not _contains_emoji(text):
-        return font_path
-    return font_path
 
 
 def _emoji_code(emoji: str) -> str:
@@ -159,7 +152,3 @@ def fit_text(
     fallback = load_font(font_path, minimum_size)
     final_lines = wrap_text(draw, text, fallback, box_width) if wrap_enabled else [text]
     return fallback, final_lines
-
-
-def block_height(font: ImageFont.FreeTypeFont, lines: Iterable[str], line_spacing: float) -> int:
-    return int(len(list(lines)) * line_height(font) * line_spacing)

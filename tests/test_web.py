@@ -1,20 +1,30 @@
 import asyncio
 import json
+import threading
+import time
 from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from jinja2 import Environment, FileSystemLoader
 from PIL import Image
+from pydantic import ValidationError
 
+from imagegen.config import Event, SocialContentBundle
 from imagegen.github_publish import GitHubPublishError
+from imagegen.renderer import MAX_RENDER_WIDTH
 from imagegen.web import app as web_app
 from imagegen.web.app import PublishImageRequest, create_app
 
 EVENTS_FILE = Path(__file__).parent / "fixtures" / "events.yml"
+SOCIAL_DRAFT = {
+    "meetup": {"post": "Hello", "cta_variants": {"register": "r", "attend": "a", "recap": "c"}},
+    "talks": [],
+}
 
 
 @pytest.fixture
@@ -47,6 +57,52 @@ def _publish(app: FastAPI, name: str, event_id: int = 32) -> dict:
     endpoint = _endpoint(app, "/api/publish-image", "POST")
     payload = PublishImageRequest(id=event_id, name=name)
     return _json_body(asyncio.run(endpoint(payload)))
+
+
+def _asgi(app: FastAPI, method: str, target: str, body: dict | None = None) -> tuple[int, Any]:
+    """Send one request through the full ASGI stack (httpx's TestClient is not installed)."""
+    path, _, query = target.partition("?")
+    raw = json.dumps(body).encode() if body is not None else b""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": query.encode(),
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(raw)).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    messages: list[dict] = []
+    delivered = False
+
+    async def receive() -> dict:
+        nonlocal delivered
+        if delivered:
+            return {"type": "http.disconnect"}
+        delivered = True
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+    payload = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
+    return status, json.loads(payload) if payload else None
+
+
+def _stub_event(monkeypatch) -> None:
+    event = Event(id=1, title="Stub")
+    monkeypatch.setattr(web_app, "load_events", lambda path: [event])
+    monkeypatch.setattr(web_app, "find_event", lambda events, event_id: events[0])
 
 
 def test_studio_hides_api_discovery_but_registers_ui() -> None:
@@ -465,3 +521,177 @@ def test_promotion_preview_returns_native_png(studio, monkeypatch) -> None:
 
     with Image.open(BytesIO(asyncio.run(read_response()))) as image:
         assert image.size == (341, 200)
+
+
+ROUTES_WITH_OUTPUT_DIR = [
+    ("POST", "/api/generate-bundle"),
+    ("POST", "/api/generate-images"),
+    ("POST", "/api/generate-promotions"),
+    ("POST", "/api/generate-slides"),
+    ("POST", "/api/generate-google-slides"),
+    ("POST", "/api/save-social"),
+    ("GET", "/api/bundle/32"),
+]
+
+
+@pytest.mark.parametrize("out", ["..", "../outside", "/tmp/elsewhere", "artifacts/../.."])
+@pytest.mark.parametrize(("method", "path"), ROUTES_WITH_OUTPUT_DIR)
+def test_output_directory_must_stay_inside_artifacts(
+    studio, tmp_path, method: str, path: str, out: str
+) -> None:
+    if method == "GET":
+        status, payload = _asgi(studio, method, f"{path}?out={quote(out)}")
+    else:
+        body = {"id": 32, "out": out, "social": SOCIAL_DRAFT}
+        status, payload = _asgi(studio, method, path, body)
+
+    assert status == 400
+    assert payload["detail"] == "out must be a directory inside artifacts"
+    assert not (tmp_path.parent / "outside").exists()
+
+
+def test_output_directory_accepts_nested_artifact_paths(studio) -> None:
+    status, payload = _asgi(
+        studio,
+        "POST",
+        "/api/save-social",
+        {"id": 32, "out": "./artifacts/run-1", "social": SOCIAL_DRAFT},
+    )
+
+    assert status == 200
+    assert payload["path"] == "artifacts/run-1/32/social-edited.json"
+    assert Path(payload["path"]).is_file()
+
+
+def test_save_social_validates_and_persists_the_draft_schema(studio) -> None:
+    status, payload = _asgi(
+        studio, "POST", "/api/save-social", {"id": 32, "out": "artifacts", "social": SOCIAL_DRAFT}
+    )
+
+    assert status == 200
+    saved = json.loads(Path("artifacts/32/social-edited.json").read_text(encoding="utf-8"))
+    assert saved["meetup"]["cta_variants"] == {"register": "r", "attend": "a", "recap": "c"}
+    assert saved["platform"] == "linkedin"
+    assert payload["snapshot"]["social"]["meetup"]["post"] == "Hello"
+
+    template_shaped = {"name": "evil", "elements": [{"value": "{{ ''.__class__ }}"}]}
+    status, _ = _asgi(
+        studio,
+        "POST",
+        "/api/save-social",
+        {"id": 33, "out": "artifacts", "social": template_shaped},
+    )
+    assert status == 422
+    assert not Path("artifacts/33").exists()
+
+
+def test_artifact_files_cannot_be_used_as_templates(studio) -> None:
+    configured = Path("assets/templates/save-the-date.yaml")
+    configured.parent.mkdir(parents=True)
+    configured.write_text("name: save-the-date\n", encoding="utf-8")
+    saved, _ = _asgi(
+        studio, "POST", "/api/save-social", {"id": 32, "out": "artifacts", "social": SOCIAL_DRAFT}
+    )
+    assert saved == 200
+    template = "artifacts/32/social-edited.json"
+
+    for route in ("/api/generate-bundle", "/api/generate-images"):
+        for field in ("template", "speaker_template"):
+            status, payload = _asgi(studio, "POST", route, {"id": 32, field: template})
+            assert status == 400, (route, field)
+            assert payload["detail"] == web_app.TEMPLATE_ERROR
+
+    status, payload = _asgi(studio, "GET", f"/render?id=32&template={quote(template)}")
+    assert status == 400
+    assert payload["detail"] == web_app.TEMPLATE_ERROR
+
+
+def test_template_resolution_allows_bundled_and_configured_templates_only(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    bundled = tmp_path / "assets" / "templates"
+    bundled.mkdir(parents=True)
+    (bundled / "meetup.yaml").write_text("name: meetup\n", encoding="utf-8")
+    (bundled / "notes.txt").write_text("name: notes\n", encoding="utf-8")
+    (tmp_path / "custom.yaml").write_text("name: custom\n", encoding="utf-8")
+    (tmp_path / "outside.yaml").write_text("name: outside\n", encoding="utf-8")
+    (bundled / "link.yaml").symlink_to(tmp_path / "outside.yaml")
+    resolve = web_app._resolve_template
+
+    assert resolve("assets/templates/meetup.yaml", "custom.yaml") == "assets/templates/meetup.yaml"
+    assert resolve(" custom.yaml ", "custom.yaml") == "custom.yaml"
+    for rejected in (
+        "outside.yaml",
+        "assets/templates/notes.txt",
+        "assets/templates/link.yaml",
+        "assets/templates/../../outside.yaml",
+        "/etc/passwd",
+    ):
+        with pytest.raises(HTTPException) as error:
+            resolve(rejected, "custom.yaml")
+        assert error.value.status_code == 400, rejected
+
+    with pytest.raises(HTTPException) as error:
+        resolve("assets/templates/missing.yaml", "custom.yaml")
+    assert error.value.status_code == 404
+
+
+def test_render_widths_are_bounded(studio) -> None:
+    too_wide = MAX_RENDER_WIDTH + 1
+
+    assert _asgi(studio, "GET", f"/render?id=32&width={too_wide}")[0] == 422
+    assert _asgi(studio, "POST", "/api/generate-slides", {"id": 32, "width": too_wide})[0] == 422
+    assert _asgi(studio, "POST", "/api/generate-bundle", {"id": 32, "width": too_wide})[0] == 422
+    with pytest.raises(ValidationError):
+        web_app.StudioSettings(width=too_wide)
+
+
+def test_slow_social_generation_does_not_block_the_event_loop(studio, monkeypatch) -> None:
+    _stub_event(monkeypatch)
+    release = threading.Event()
+
+    def slow_social(event, **kwargs) -> SocialContentBundle:
+        assert release.wait(timeout=5)
+        return SocialContentBundle.model_validate(SOCIAL_DRAFT)
+
+    monkeypatch.setattr(web_app, "generate_social_bundle", slow_social)
+    endpoint = _endpoint(studio, "/api/generate-social", "POST")
+
+    async def scenario() -> tuple[bool, Any]:
+        task = asyncio.create_task(endpoint(web_app.SocialRequest(id=1)))
+        await asyncio.sleep(0.1)
+        responsive = not task.done()
+        release.set()
+        return responsive, await task
+
+    responsive, response = asyncio.run(scenario())
+
+    assert responsive
+    assert _json_body(response)["social"]["meetup"]["post"] == "Hello"
+
+
+def test_render_jobs_run_with_bounded_concurrency(studio, monkeypatch) -> None:
+    _stub_event(monkeypatch)
+    lock = threading.Lock()
+    active = peak = 0
+
+    def slow_render(event, preset, variant) -> Image.Image:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        return Image.new("RGB", (4, 4))
+
+    monkeypatch.setattr(web_app, "render_promotion", slow_render)
+    endpoint = _endpoint(studio, "/render-promotion", "GET")
+
+    async def scenario() -> None:
+        await asyncio.gather(*(endpoint(1, "meetup-website", "auto") for _ in range(5)))
+
+    asyncio.run(scenario())
+
+    assert peak == web_app.MAX_CONCURRENT_RENDERS
