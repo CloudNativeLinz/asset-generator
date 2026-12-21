@@ -6,7 +6,7 @@ Template-driven event asset generation using Python, Pillow, and YAML. The proje
 
 ## Quick Start
 
-The repository supports VS Code Dev Containers and GitHub Codespaces. Opening it in the container installs the development dependencies automatically. For a local checkout with Python 3.11 or newer, use `make install` for the runtime only or install the development tools as well:
+The repository supports VS Code Dev Containers and GitHub Codespaces. Opening it in the container installs the development dependencies automatically. For a local checkout with Python 3.14 or newer, use `make install` for the runtime only or install the development tools as well:
 
 ```bash
 make install-dev
@@ -16,7 +16,7 @@ Both targets install the project in editable mode without writing build metadata
 
 Use Make targets for normal development and generation workflows. Run `make help` to see all targets and their common overrides.
 
-Python 3.11 is the minimum supported version, and CI runs lint, build, and tests on 3.11 through 3.14. The dev container uses 3.12 and the container image uses 3.14, so keep both inside the CI matrix when changing them.
+Python 3.14 is the minimum supported version. CI (lint, build, and tests), the dev container, and the container image all use 3.14; when changing the version, update them together with `requires-python` in `pyproject.toml`.
 
 ## Generate Assets
 
@@ -145,7 +145,7 @@ their own box, so clipped and slanted frames do not require a new renderer shape
 
 The website repository can run `website-images` on every push to generate only changed upcoming
 events. Run from an asset-generator checkout (templates, backgrounds, and fonts are resolved there).
-CI needs Python 3.11+ and only the runtime installation, not development or animation dependencies:
+CI needs Python 3.14+ and only the runtime installation, not development or animation dependencies:
 
 ```bash
 python -m pip install -e .

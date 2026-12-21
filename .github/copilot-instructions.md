@@ -2,7 +2,7 @@
 
 ## Project context
 
-This repository is a Python 3.11+ project that generates event graphics, social copy, PDF slide
+This repository is a Python 3.14+ project that generates event graphics, social copy, PDF slide
 decks, and optional GIF/MP4 animations.
 
 Core areas:

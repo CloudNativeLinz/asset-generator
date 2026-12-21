@@ -93,7 +93,7 @@ def _save_mp4(frames: list[Image.Image], destination: Path, fps: int) -> str | N
         with imageio.get_writer(destination, fps=fps, codec="libx264", quality=8) as writer:
             for frame in frames:
                 writer.append_data(np.asarray(frame))
-    except (OSError, RuntimeError, ValueError):
+    except OSError, RuntimeError, ValueError:
         return None
 
     return destination.as_posix() if destination.exists() else None

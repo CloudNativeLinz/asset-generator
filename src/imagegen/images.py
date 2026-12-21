@@ -43,7 +43,7 @@ def _is_public_address(address: str) -> bool:
 def _is_public_host(host: str, port: int) -> bool:
     try:
         records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         return False
     addresses = {record[4][0] for record in records}
     return bool(addresses) and all(_is_public_address(address) for address in addresses)
@@ -99,7 +99,7 @@ def _open_rgba(path: Path) -> Image.Image | None:
             if image.width * image.height > MAX_SOURCE_IMAGE_PIXELS:
                 return None
             return image.convert("RGBA")
-    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+    except OSError, UnidentifiedImageError, Image.DecompressionBombError:
         return None
 
 
