@@ -80,6 +80,23 @@ def test_rsvp_links_do_not_count_as_changes(tmp_path: Path, render_calls: list[t
     assert render_calls == []
 
 
+def test_requested_rendering_preserves_rsvp_links(
+    tmp_path: Path, render_calls: list[tuple]
+) -> None:
+    event_link = "https://www.meetup.com/cloud-native-linz/events/1/"
+    current = write_events(
+        tmp_path / "events.yml",
+        [{"id": 1, "title": "Meetup", "event_link": event_link, "ocg_link": "ocg"}],
+    )
+
+    result = generate_website_images(
+        current, str(tmp_path / "out"), today=TODAY, event_ids=[1]
+    )
+
+    assert result.generated == [1]
+    assert str(render_calls[0][0].event_link) == event_link
+
+
 @pytest.mark.parametrize("base_content", [None, "", "# empty\n", "[]\n"])
 def test_absent_or_empty_base_means_all_changed(
     tmp_path: Path, render_calls: list[tuple], base_content: str | None

@@ -32,6 +32,13 @@ def _normalized_data(raw: Any, canonical: Any) -> Any:
 IGNORED_FIELDS = ("doors_open", "event_link", "ocg_link")
 
 
+def _comparison_data(normalized: dict[str, Any]) -> dict[str, Any]:
+    comparison = normalized.copy()
+    for key in IGNORED_FIELDS:
+        comparison.pop(key, None)
+    return comparison
+
+
 def _events_by_id(events_file: str) -> dict[int, dict[str, Any]]:
     events: dict[int, dict[str, Any]] = {}
     for raw in load_event_data(events_file, allow_remote=False):
@@ -40,8 +47,6 @@ def _events_by_id(events_file: str) -> dict[int, dict[str, Any]]:
             raise ValueError(f"Duplicate event id={event.id} in {events_file}")
         # Include website-only metadata alongside canonical model fields in comparisons.
         normalized = _normalized_data(raw, event.model_dump(mode="json"))
-        for key in IGNORED_FIELDS:
-            normalized.pop(key, None)
         events[event.id] = normalized
     return events
 
@@ -82,7 +87,7 @@ def generate_website_images(
             if parsed_date < cutoff:
                 result.skipped[event_id] = "past event"
                 continue
-        if not requested and base.get(event_id) == raw:
+        if not requested and _comparison_data(base.get(event_id, {})) == _comparison_data(raw):
             result.skipped[event_id] = "unchanged"
             continue
 
