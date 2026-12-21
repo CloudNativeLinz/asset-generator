@@ -27,6 +27,11 @@ def _normalized_data(raw: Any, canonical: Any) -> Any:
     return canonical
 
 
+# Fields that never change website images: `doors_open` duplicates the canonical
+# `time`, and the RSVP links are written back by the website's event sync.
+IGNORED_FIELDS = ("doors_open", "event_link", "ocg_link")
+
+
 def _events_by_id(events_file: str) -> dict[int, dict[str, Any]]:
     events: dict[int, dict[str, Any]] = {}
     for raw in load_event_data(events_file, allow_remote=False):
@@ -35,7 +40,8 @@ def _events_by_id(events_file: str) -> dict[int, dict[str, Any]]:
             raise ValueError(f"Duplicate event id={event.id} in {events_file}")
         # Include website-only metadata alongside canonical model fields in comparisons.
         normalized = _normalized_data(raw, event.model_dump(mode="json"))
-        normalized.pop("doors_open", None)
+        for key in IGNORED_FIELDS:
+            normalized.pop(key, None)
         events[event.id] = normalized
     return events
 

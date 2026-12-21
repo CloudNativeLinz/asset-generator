@@ -60,6 +60,26 @@ def test_change_detection_normalizes_data_and_preserves_website_metadata(
     assert len(render_calls) == 6
 
 
+def test_rsvp_links_do_not_count_as_changes(tmp_path: Path, render_calls: list[tuple]) -> None:
+    base = write_events(tmp_path / "base.yml", [{"id": 1, "title": "Meetup", "event_link": ""}])
+    current = write_events(
+        tmp_path / "current.yml",
+        [
+            {
+                "id": 1,
+                "title": "Meetup",
+                "event_link": "https://www.meetup.com/cloud-native-linz/events/1/",
+                "ocg_link": "https://ocgroups.dev/cncf/group/cloud-native-linz/event/abc",
+            }
+        ],
+    )
+    result = generate_website_images(
+        current, str(tmp_path / "out"), base_events_file=base, today=TODAY
+    )
+    assert result.skipped == {1: "unchanged"}
+    assert render_calls == []
+
+
 @pytest.mark.parametrize("base_content", [None, "", "# empty\n", "[]\n"])
 def test_absent_or_empty_base_means_all_changed(
     tmp_path: Path, render_calls: list[tuple], base_content: str | None
