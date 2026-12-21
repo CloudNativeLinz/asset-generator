@@ -1,5 +1,5 @@
 {
-  "name": "imagegen",
+  "name": "asset-generator",
   "image": "mcr.microsoft.com/devcontainers/python:3.14-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/node:2.1.1": {
