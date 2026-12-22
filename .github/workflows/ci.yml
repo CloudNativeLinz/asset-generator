@@ -13,25 +13,20 @@ concurrency:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # 3.11 is the pyproject.toml minimum, 3.12 the dev container and
-        # 3.14 the Dockerfile image.
-        python-version: ['3.11', '3.12', '3.13', '3.14']
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
+          # Keep in sync with requires-python in pyproject.toml, the dev
+          # container image and the Dockerfile base image.
+          python-version: '3.14'
           cache: 'pip'
 
       - name: Check runtime install without writing to src
-        if: matrix.python-version == '3.12'
         run: |
           chmod a-w src
           trap 'chmod u+w src' EXIT

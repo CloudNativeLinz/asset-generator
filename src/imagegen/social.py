@@ -286,7 +286,7 @@ def generate_social_bundle(
         try:
             bundle = _apply_cta_defaults(_llm_bundle(event, settings), cta_defaults)
             return _ensure_derived(bundle, event)
-        except (LLMError, KeyError, ValueError, TypeError, json.JSONDecodeError):
+        except LLMError, KeyError, ValueError, TypeError, json.JSONDecodeError:
             pass
 
     return _ensure_derived(_apply_cta_defaults(_rules_bundle(event), cta_defaults), event)

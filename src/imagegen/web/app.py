@@ -142,7 +142,7 @@ def _load_settings(path: Path) -> StudioSettings:
 
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
+    except OSError, ValueError, TypeError:
         return _default_settings()
 
     try:
@@ -190,7 +190,7 @@ def _read_json_file(path: Path) -> dict | None:
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
+    except OSError, ValueError, TypeError:
         return None
 
 

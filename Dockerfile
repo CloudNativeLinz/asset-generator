@@ -1,4 +1,5 @@
-# Keep this version inside the python-version matrix in .github/workflows/ci.yml.
+# Keep this version in sync with requires-python in pyproject.toml, the Python version in
+# .github/workflows/ci.yml and the dev container image.
 FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
